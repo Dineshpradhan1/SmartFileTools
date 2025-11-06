@@ -123,9 +123,9 @@ async function decodeAudioData(data, ctx, sampleRate, numChannels) {
 }
 
 // --- From: services/geminiService.ts ---
-const API_KEY = process.env.API_KEY;
+const API_KEY = (typeof process !== 'undefined' && process.env) ? process.env.API_KEY : undefined;
 if (!API_KEY) {
-  console.warn("API_KEY environment variable not set.");
+  console.warn("API_KEY environment variable not set. AI-powered features will not work.");
 }
 const ai = new GoogleGenAI({ apiKey: API_KEY });
 

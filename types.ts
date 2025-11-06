@@ -1,4 +1,7 @@
 
+// Fix: Import React to use React.ComponentType
+import React from 'react';
+
 export type ToolId =
   | 'pdf-to-word'
   | 'word-to-pdf'
