@@ -1,0 +1,1103 @@
+<!DOCTYPE html>
+<html lang="en">
+  <head>
+    <meta charset="UTF-8" />
+    <link rel="icon" type="image/svg+xml" href="data:image/svg+xml,<svg xmlns=%22http://www.w3.org/2000/svg%22 viewBox=%220 0 100 100%22><text y=%22.9em%22 font-size=%2290%22>🛠️</text></svg>">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+    <title>SmartFileTools - Your All-in-One Online Toolkit</title>
+    <meta name="description" content="Free online tools for PDF, images, text, and more. Convert, compress, merge, and edit files effortlessly with SmartFileTools." />
+    <script src="https://cdn.tailwindcss.com"></script>
+    <script>
+      tailwind.config = {
+        darkMode: 'class',
+        theme: {
+          extend: {
+            colors: {
+              primary: {
+                DEFAULT: 'hsl(210, 40%, 50%)',
+                light: 'hsl(210, 40%, 95%)',
+                dark: 'hsl(210, 40%, 40%)',
+              },
+              secondary: {
+                DEFAULT: 'hsl(190, 60%, 50%)',
+                light: 'hsl(190, 60%, 95%)',
+                dark: 'hsl(190, 60%, 40%)',
+              },
+            },
+            animation: {
+              'fade-in': 'fadeIn 0.5s ease-in-out',
+            },
+            keyframes: {
+              fadeIn: {
+                '0%': { opacity: '0' },
+                '100%': { opacity: '1' },
+              },
+            },
+          },
+        },
+      }
+    </script>
+    <script src="https://unpkg.com/@babel/standalone/babel.min.js"></script>
+  <script type="importmap">
+{
+  "imports": {
+    "react": "https://aistudiocdn.com/react@^19.2.0",
+    "react-dom/": "https://aistudiocdn.com/react-dom@^19.2.0/",
+    "react/": "https://aistudiocdn.com/react@^19.2.0/",
+    "@google/genai": "https://aistudiocdn.com/@google/genai@^1.28.0",
+    "pdf-lib": "https://cdn.skypack.dev/pdf-lib@^1.17.1",
+    "qrcode": "https://cdn.skypack.dev/qrcode@^1.5.3",
+    "jsqr": "https://cdn.skypack.dev/jsqr@^1.4.0",
+    "mammoth": "https://cdn.jsdelivr.net/npm/mammoth@1.7.1/+esm"
+  }
+}
+</script>
+</head>
+  <body class="bg-slate-50 dark:bg-slate-900 text-slate-800 dark:text-slate-200">
+    <div id="root"></div>
+    <script type="text/babel" data-type="module">
+//<![CDATA[
+
+// --- EXTERNAL IMPORTS (Handled by importmap) ---
+import React, { useState, useEffect, useRef, useCallback } from 'react';
+import ReactDOM from 'react-dom/client';
+import { GoogleGenAI, GenerateContentResponse, Type, Modality } from "@google/genai";
+import { PDFDocument, StandardFonts } from 'pdf-lib';
+import QRCode from 'qrcode';
+import jsQR from 'jsqr';
+import mammoth from 'mammoth';
+import * as pdfjsLib from 'https://cdn.jsdelivr.net/npm/pdfjs-dist@4.4.168/+esm';
+
+pdfjsLib.GlobalWorkerOptions.workerSrc = `https://cdn.jsdelivr.net/npm/pdfjs-dist@4.4.168/build/pdf.worker.min.mjs`;
+
+// --- CONSOLIDATED APPLICATION CODE ---
+
+// --- From: utils/fileUtils.ts ---
+const fileToBase64 = (file) => {
+  return new Promise((resolve, reject) => {
+    const reader = new FileReader();
+    reader.readAsDataURL(file);
+    reader.onload = () => {
+      if (typeof reader.result === 'string') {
+        const base64String = reader.result.split(',')[1];
+        resolve(base64String);
+      } else {
+        reject(new Error("Failed to read file as Base64 string."));
+      }
+    };
+    reader.onerror = (error) => reject(error);
+  });
+};
+const downloadFile = (blob, filename) => {
+    const url = URL.createObjectURL(blob);
+    const a = document.createElement('a');
+    a.href = url;
+    a.download = filename;
+    document.body.appendChild(a);
+    a.click();
+    document.body.removeChild(a);
+    URL.revokeObjectURL(url);
+};
+
+// --- From: utils/audioUtils.ts ---
+function decodeBase64(base64) {
+  const binaryString = atob(base64);
+  const len = binaryString.length;
+  const bytes = new Uint8Array(len);
+  for (let i = 0; i < len; i++) {
+    bytes[i] = binaryString.charCodeAt(i);
+  }
+  return bytes;
+}
+async function decodeAudioData(data, ctx, sampleRate, numChannels) {
+  const dataInt16 = new Int16Array(data.buffer);
+  const frameCount = dataInt16.length / numChannels;
+  const buffer = ctx.createBuffer(numChannels, frameCount, sampleRate);
+  for (let channel = 0; channel < numChannels; channel++) {
+    const channelData = buffer.getChannelData(channel);
+    for (let i = 0; i < frameCount; i++) {
+      channelData[i] = dataInt16[i * numChannels + channel] / 32768.0;
+    }
+  }
+  return buffer;
+}
+
+// --- From: services/geminiService.ts ---
+const API_KEY = process.env.API_KEY;
+if (!API_KEY) {
+  console.warn("API_KEY environment variable not set.");
+}
+const ai = new GoogleGenAI({ apiKey: API_KEY });
+
+const summarizeText = async (text) => {
+  try {
+    const response = await ai.models.generateContent({
+      model: 'gemini-2.5-flash',
+      contents: `Summarize the following text concisely for a general audience:\n\n---\n\n${text}`,
+    });
+    return response.text;
+  } catch (error) {
+    console.error("Error summarizing text:", error);
+    throw new Error("Failed to get summary from AI.");
+  }
+};
+const extractTextFromImage = async (mimeType, base64Image) => {
+  try {
+    const imagePart = {
+      inlineData: { mimeType, data: base64Image },
+    };
+    const textPart = {
+      text: "Extract all visible text from this image. If there is no text, respond with 'No text found.'",
+    };
+    const response = await ai.models.generateContent({
+      model: 'gemini-2.5-flash',
+      contents: { parts: [imagePart, textPart] },
+    });
+    return response.text;
+  } catch (error) {
+    console.error("Error extracting text from image:", error);
+    throw new Error("Failed to perform OCR with AI.");
+  }
+};
+const checkPlagiarism = async (text1, text2) => {
+    try {
+        const prompt = `
+        Analyze the similarity between the following two texts. 
+        Provide a similarity score from 0% to 100%.
+        Then, briefly explain the key similarities.
+        Format your response as Markdown.
+        
+        **Text 1:**
+        ${text1}
+        
+        ---
+        
+        **Text 2:**
+        ${text2}
+        `;
+        const response = await ai.models.generateContent({
+            model: 'gemini-2.5-flash',
+            contents: prompt,
+        });
+        return response.text;
+    } catch (error) {
+        console.error("Error checking plagiarism:", error);
+        throw new Error("Failed to check plagiarism with AI.");
+    }
+};
+const generateSpeech = async (text) => {
+    try {
+        const response = await ai.models.generateContent({
+            model: "gemini-2.5-flash-preview-tts",
+            contents: [{ parts: [{ text }] }],
+            config: {
+                responseModalities: [Modality.AUDIO],
+                speechConfig: {
+                    voiceConfig: {
+                        prebuiltVoiceConfig: { voiceName: 'Kore' },
+                    },
+                },
+            },
+        });
+        const base64Audio = response.candidates?.[0]?.content?.parts?.[0]?.inlineData?.data;
+        if (!base64Audio) {
+            throw new Error("No audio data received from API.");
+        }
+        return base64Audio;
+    } catch (error) {
+        console.error("Error generating speech:", error);
+        throw new Error("Failed to generate speech with AI.");
+    }
+};
+
+// --- From: constants.tsx ---
+const FileTextIcon = (props) => (
+  <svg {...props} xmlns="http://www.w3.org/2000/svg" width="24" height="24" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round">
+    <path d="M14 2H6a2 2 0 0 0-2 2v16a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V8z"></path>
+    <polyline points="14 2 14 8 20 8"></polyline><line x1="16" y1="13" x2="8" y2="13"></line>
+    <line x1="16" y1="17" x2="8" y2="17"></line><polyline points="10 9 9 9 8 9"></polyline>
+  </svg>
+);
+const FileIcon = (props) => (
+    <svg {...props} xmlns="http://www.w3.org/2000/svg" width="24" height="24" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round">
+        <path d="M14.5 2H6a2 2 0 0 0-2 2v16a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V7.5L14.5 2z" />
+        <polyline points="14 2 14 8 20 8" />
+    </svg>
+);
+const MergeIcon = (props) => (
+    <svg {...props} xmlns="http://www.w3.org/2000/svg" width="24" height="24" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round">
+        <path d="m12 16 4-4-4-4"/><path d="M8 12h8"/><path d="M20 12H4"/>
+    </svg>
+);
+const ScissorsIcon = (props) => (
+    <svg {...props} xmlns="http://www.w3.org/2000/svg" width="24" height="24" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round">
+        <circle cx="6" cy="6" r="3"/><circle cx="6" cy="18" r="3"/>
+        <line x1="20" y1="4" x2="8.12" y2="15.88"/><line x1="14.47" y1="14.48" x2="20" y2="20"/>
+        <line x1="8.12" y1="8.12" x2="12" y2="12"/>
+    </svg>
+);
+const CompressIcon = (props) => (
+    <svg {...props} xmlns="http://www.w3.org/2000/svg" width="24" height="24" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round">
+        <path d="M14 14h6v6m-10-10v6h6m-12-2h4v-4m8-2V4h-4"/>
+    </svg>
+);
+const ScanTextIcon = (props) => (
+    <svg {...props} xmlns="http://www.w3.org/2000/svg" width="24" height="24" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round">
+        <path d="M3 7V5a2 2 0 0 1 2-2h2"/><path d="M17 3h2a2 2 0 0 1 2 2v2"/>
+        <path d="M21 17v2a2 2 0 0 1-2 2h-2"/><path d="M7 21H5a2 2 0 0 1-2-2v-2"/>
+        <path d="M7 12h10"/><path d="M12 7v10"/>
+    </svg>
+);
+const PilcrowIcon = (props) => (
+    <svg {...props} xmlns="http://www.w3.org/2000/svg" width="24" height="24" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round">
+        <path d="M13 4v16"/><path d="M17 4v16"/><path d="M19 4H9.5a4.5 4.5 0 0 0 0 9H13"/>
+    </svg>
+);
+const SearchIcon = (props) => (
+    <svg {...props} xmlns="http://www.w3.org/2000/svg" width="24" height="24" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round">
+        <circle cx="11" cy="11" r="8"/><line x1="21" y1="21" x2="16.65" y2="16.65"/>
+    </svg>
+);
+const Volume2Icon = (props) => (
+    <svg {...props} xmlns="http://www.w3.org/2000/svg" width="24" height="24" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round">
+        <polygon points="11 5 6 9 2 9 2 15 6 15 11 19 11 5"></polygon>
+        <path d="M15.54 8.46a5 5 0 0 1 0 7.07"></path><path d="M19.07 4.93a10 10 0 0 1 0 14.14"></path>
+    </svg>
+);
+const MicIcon = (props) => (
+    <svg {...props} xmlns="http://www.w3.org/2000/svg" width="24" height="24" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round">
+        <path d="M12 1a3 3 0 0 0-3 3v8a3 3 0 0 0 6 0V4a3 3 0 0 0-3-3z"></path>
+        <path d="M19 10v2a7 7 0 0 1-14 0v-2"></path><line x1="12" y1="19" x2="12" y2="23"></line>
+    </svg>
+);
+const QrCodeIcon = (props) => (
+    <svg {...props} xmlns="http://www.w3.org/2000/svg" width="24" height="24" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round">
+        <rect x="3" y="3" width="7" height="7"/><rect x="14" y="3" width="7" height="7"/>
+        <rect x="3" y="14" width="7" height="7"/><path d="M14 14h7v7h-7z"/>
+    </svg>
+);
+const ICONS = {
+    FileTextIcon, FileIcon, MergeIcon, ScissorsIcon, CompressIcon, ScanTextIcon, PilcrowIcon, SearchIcon, Volume2Icon, MicIcon, QrCodeIcon
+};
+const TOOLS = [
+  { id: 'text-summarizer', title: 'Text Summarizer', description: 'Generate concise summaries of long text using AI.', icon: PilcrowIcon, category: 'Text' },
+  { id: 'image-to-text', title: 'Image to Text (OCR)', description: 'Extract text from images with high accuracy.', icon: ScanTextIcon, category: 'Image' },
+  { id: 'text-to-speech', title: 'Text to Speech', description: 'Convert written text into natural-sounding speech.', icon: Volume2Icon, category: 'Audio' },
+  { id: 'speech-to-text', title: 'Speech to Text', description: 'Transcribe spoken words into written text.', icon: MicIcon, category: 'Audio' },
+  { id: 'plagiarism-checker', title: 'Plagiarism Checker', description: 'Compare two texts for similarity to detect potential plagiarism.', icon: SearchIcon, category: 'Text' },
+  { id: 'word-counter', title: 'Word Counter', description: 'Count words, characters, sentences, and paragraphs in your text.', icon: FileTextIcon, category: 'Text' },
+  { id: 'pdf-merger', title: 'PDF Merger', description: 'Combine multiple PDF files into a single document.', icon: MergeIcon, category: 'PDF' },
+  { id: 'pdf-splitter', title: 'PDF Splitter', description: 'Extract pages from a PDF file or split it into multiple files.', icon: ScissorsIcon, category: 'PDF' },
+  { id: 'pdf-compressor', title: 'PDF Compressor', description: 'Reduce the file size of your PDFs while maintaining quality.', icon: CompressIcon, category: 'PDF' },
+  { id: 'pdf-to-word', title: 'PDF to Word', description: 'Convert PDF files to editable Word documents.', icon: FileIcon, category: 'PDF' },
+  { id: 'word-to-pdf', title: 'Word to PDF', description: 'Convert Word documents to professional PDF files.', icon: FileIcon, category: 'PDF' },
+  { id: 'file-converter', title: 'File Converter', description: 'Convert between various file formats like PDF, DOCX, TXT, etc.', icon: FileIcon, category: 'File' },
+  { id: 'qr-generator-scanner', title: 'QR Code Tools', description: 'Generate and scan QR codes for URLs, text, and more.', icon: QrCodeIcon, category: 'Utility' },
+  { id: 'image-resizer', title: 'Image Resizer', description: 'Resize and compress images to your desired dimensions.', icon: CompressIcon, category: 'Image' },
+];
+
+// --- From: components/components.tsx ---
+const ThemeToggle = ({ theme, toggleTheme }) => (
+  <button onClick={toggleTheme} className="p-2 rounded-full bg-slate-200 dark:bg-slate-700 hover:bg-slate-300 dark:hover:bg-slate-600 transition-colors">
+    {theme === 'light' ? 
+      <svg xmlns="http://www.w3.org/2000/svg" width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round"><path d="M21 12.79A9 9 0 1 1 11.21 3 7 7 0 0 0 21 12.79z"></path></svg> : 
+      <svg xmlns="http://www.w3.org/2000/svg" width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round"><circle cx="12" cy="12" r="5"></circle><line x1="12" y1="1" x2="12" y2="3"></line><line x1="12" y1="21" x2="12" y2="23"></line><line x1="4.22" y1="4.22" x2="5.64" y2="5.64"></line><line x1="18.36" y1="18.36" x2="19.78" y2="19.78"></line><line x1="1" y1="12" x2="3" y2="12"></line><line x1="21" y1="12" x2="23" y2="12"></line><line x1="4.22" y1="19.78" x2="5.64" y2="18.36"></line><line x1="18.36" y1="5.64" x2="19.78" y2="4.22"></line></svg>
+    }
+  </button>
+);
+const Header = ({ theme, toggleTheme, goHome }) => (
+  <header className="sticky top-0 bg-white/80 dark:bg-slate-900/80 backdrop-blur-sm shadow-sm z-10 border-b border-slate-200 dark:border-slate-800">
+    <div className="container mx-auto px-4 py-3 flex justify-between items-center">
+      <div onClick={goHome} className="flex items-center gap-3 cursor-pointer">
+        <ICONS.FileIcon className="w-8 h-8 text-primary" />
+        <h1 className="text-xl md:text-2xl font-bold text-slate-800 dark:text-slate-100">SmartFileTools</h1>
+      </div>
+      <ThemeToggle theme={theme} toggleTheme={toggleTheme} />
+    </div>
+  </header>
+);
+const AdPlaceholder = ({ type }) => {
+  const styles = { banner: 'h-24 mb-6', sidebar: 'h-96', bottom: 'h-24 mt-4' };
+  return (
+    <div className={`bg-slate-200 dark:bg-slate-800 rounded-lg flex items-center justify-center text-slate-400 text-sm ${styles[type]}`}>
+      Ad Placeholder
+    </div>
+  );
+};
+const Card = ({ tool, onSelect }) => (
+  <div
+    onClick={() => onSelect(tool.id)}
+    className="bg-white dark:bg-slate-800 p-6 rounded-xl shadow-md hover:shadow-lg hover:-translate-y-1 transition-all duration-300 cursor-pointer flex flex-col items-center text-center"
+  >
+    <div className="mb-4 p-4 bg-primary-light dark:bg-slate-700 rounded-full">
+      <tool.icon className="w-8 h-8 text-primary dark:text-secondary" />
+    </div>
+    <h3 className="text-lg font-semibold text-slate-900 dark:text-white mb-2">{tool.title}</h3>
+    <p className="text-sm text-slate-600 dark:text-slate-400">{tool.description}</p>
+  </div>
+);
+const Dashboard = ({ tools, onSelectTool }) => (
+  <div className="animate-fade-in">
+    <h2 className="text-3xl font-bold text-center mb-2 text-slate-800 dark:text-slate-100">Your All-in-One Toolkit</h2>
+    <p className="text-center text-slate-500 dark:text-slate-400 mb-8">Effortlessly manage your files and data with our comprehensive suite of online utilities.</p>
+    <div className="bg-white dark:bg-slate-800 p-6 sm:p-8 rounded-xl shadow-md mb-8 border border-slate-200 dark:border-slate-700">
+      <h3 className="text-xl font-bold text-slate-900 dark:text-white mb-4 text-center md:text-left">Welcome to SmartFileTools!</h3>
+      <p className="text-slate-600 dark:text-slate-400 mb-4">
+        SmartFileTools is your go-to destination for a wide range of file and data manipulation tasks, all performed securely within your browser. We've designed a powerful, intuitive, and privacy-focused toolkit to help you with your daily digital needs—no uploads to external servers required for most tools.
+      </p>
+      <div className="grid md:grid-cols-2 gap-x-8 gap-y-6 mt-6">
+        <div>
+          <h4 className="font-semibold text-lg text-slate-800 dark:text-slate-200 mb-2">What Can You Do?</h4>
+          <ul className="list-disc list-inside space-y-2 text-slate-600 dark:text-slate-400">
+            <li><strong className="font-medium text-slate-700 dark:text-slate-300">PDF Magic:</strong> Merge, split, compress, and convert PDF documents with ease.</li>
+            <li><strong className="font-medium text-slate-700 dark:text-slate-300">Text & Audio:</strong> Summarize articles, extract text from images (OCR), and convert text to speech or vice-versa.</li>
+            <li><strong className="font-medium text-slate-700 dark:text-slate-300">Image Utilities:</strong> Resize images to perfect dimensions and generate or scan QR codes instantly.</li>
+          </ul>
+        </div>
+        <div>
+          <h4 className="font-semibold text-lg text-slate-800 dark:text-slate-200 mb-2">How It Works</h4>
+           <ol className="list-decimal list-inside space-y-2 text-slate-600 dark:text-slate-400">
+             <li><strong className="font-medium text-slate-700 dark:text-slate-300">Select a Tool:</strong> Browse our collection and click on the tool that fits your needs.</li>
+             <li><strong className="font-medium text-slate-700 dark:text-slate-300">Provide Your Input:</strong> Upload your file, paste your text, or record your audio.</li>
+             <li><strong className="font-medium text-slate-700 dark:text-slate-300">Get Instant Results:</strong> Our tools process your data in seconds. Download or copy your output.</li>
+          </ol>
+        </div>
+      </div>
+       <p className="text-center text-slate-500 dark:text-slate-400 mt-8 font-semibold">
+        Ready to get started? Choose a tool below!
+      </p>
+    </div>
+    <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-6">
+      {tools.map(tool => ( <Card key={tool.id} tool={tool} onSelect={onSelectTool} /> ))}
+    </div>
+  </div>
+);
+const ToolWrapper = ({ tool, onBack, children }) => (
+  <div className="bg-white dark:bg-slate-800 p-6 sm:p-8 rounded-xl shadow-lg animate-fade-in">
+    <button onClick={onBack} className="flex items-center gap-2 text-sm text-primary dark:text-secondary-light hover:underline mb-6">
+      <svg xmlns="http://www.w3.org/2000/svg" width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round"><path d="M19 12H5"></path><polyline points="12 19 5 12 12 5"></polyline></svg>
+      Back to Tools
+    </button>
+    <div className="flex items-center gap-4 mb-6">
+       <div className="p-3 bg-primary-light dark:bg-slate-700 rounded-full">
+        <tool.icon className="w-6 h-6 text-primary dark:text-secondary" />
+       </div>
+       <div>
+         <h2 className="text-2xl font-bold text-slate-900 dark:text-white">{tool.title}</h2>
+         <p className="text-slate-500 dark:text-slate-400">{tool.description}</p>
+      </div>
+    </div>
+    <div className="border-t border-slate-200 dark:border-slate-700 pt-6">
+        {children}
+    </div>
+  </div>
+);
+const Button = React.forwardRef(({ children, className, variant = 'primary', ...props }, ref) => {
+  const baseClasses = "px-4 py-2 rounded-md font-semibold focus:outline-none focus:ring-2 focus:ring-offset-2 dark:focus:ring-offset-slate-900 transition-all duration-200 disabled:opacity-50 disabled:cursor-not-allowed flex items-center justify-center gap-2";
+  const variantClasses = {
+    primary: "bg-primary hover:bg-primary-dark text-white focus:ring-primary",
+    secondary: "bg-slate-200 dark:bg-slate-700 hover:bg-slate-300 dark:hover:bg-slate-600 text-slate-800 dark:text-slate-100 focus:ring-slate-500"
+  };
+  return ( <button ref={ref} className={`${baseClasses} ${variantClasses[variant]} ${className}`} {...props}> {children} </button> );
+});
+const FileDropzone = ({ onFilesChange, acceptedFormats, label, multiple = false }) => {
+    const [files, setFiles] = useState([]);
+    const [isDragging, setIsDragging] = useState(false);
+    const handleFiles = (selectedFiles) => {
+        const fileArray = Array.from(selectedFiles);
+        const newFiles = multiple ? [...files, ...fileArray] : fileArray;
+        setFiles(newFiles);
+        onFilesChange(newFiles);
+    };
+    const handleDragEnter = (e) => { e.preventDefault(); e.stopPropagation(); setIsDragging(true); };
+    const handleDragLeave = (e) => { e.preventDefault(); e.stopPropagation(); setIsDragging(false); };
+    const handleDragOver = (e) => { e.preventDefault(); e.stopPropagation(); };
+    const handleDrop = (e) => {
+        e.preventDefault(); e.stopPropagation(); setIsDragging(false);
+        if (e.dataTransfer.files && e.dataTransfer.files.length > 0) {
+            handleFiles(e.dataTransfer.files);
+            e.dataTransfer.clearData();
+        }
+    };
+    const removeFile = (fileName) => {
+        const newFiles = files.filter(f => f.name !== fileName);
+        setFiles(newFiles);
+        onFilesChange(newFiles);
+    }
+    return (
+        <div 
+            className={`border-2 border-dashed rounded-lg p-8 text-center transition-colors duration-300 ${isDragging ? 'border-primary bg-primary-light dark:bg-slate-700' : 'border-slate-300 dark:border-slate-600 hover:border-primary'}`}
+            onDragEnter={handleDragEnter} onDragLeave={handleDragLeave} onDragOver={handleDragOver} onDrop={handleDrop}
+        >
+            <input type="file" id="file-upload" className="hidden" accept={acceptedFormats} multiple={multiple} onChange={(e) => e.target.files && handleFiles(e.target.files)} />
+            <label htmlFor="file-upload" className="cursor-pointer">
+                <div className="flex flex-col items-center">
+                    <ICONS.FileIcon className="w-12 h-12 text-slate-400 mb-4" />
+                    <p className="text-slate-500 dark:text-slate-400">{label}</p>
+                    <p className="text-xs text-slate-400 mt-1">or drag and drop</p>
+                    {files.length > 0 && (
+                        <div className="mt-4 text-sm font-medium w-full max-h-32 overflow-y-auto">
+                            {files.map(f => (
+                                <div key={f.name} className="flex items-center justify-between bg-slate-100 dark:bg-slate-700 px-3 py-1 rounded-full mb-1">
+                                    <span className="truncate">{f.name}</span>
+                                    {(multiple || files.length > 1) && 
+                                        <button onClick={(e) => { e.preventDefault(); removeFile(f.name); }} className="ml-2 text-red-500 hover:text-red-700 text-lg leading-none flex-shrink-0" aria-label={`Remove ${f.name}`}>&times;</button>
+                                    }
+                                </div>
+                            ))}
+                        </div>
+                    )}
+                </div>
+            </label>
+        </div>
+    );
+};
+const ProgressBar = ({ progress }) => (
+    <div className="w-full bg-slate-200 dark:bg-slate-700 rounded-full h-2.5">
+        <div className="bg-primary h-2.5 rounded-full transition-all duration-500" style={{ width: `${progress}%` }}></div>
+    </div>
+);
+
+// --- From: tools/Tools.tsx ---
+const TextSummarizer = () => {
+  const [text, setText] = useState('');
+  const [summary, setSummary] = useState('');
+  const [loading, setLoading] = useState(false);
+  const [error, setError] = useState('');
+  const handleSummarize = async () => {
+    if (!text.trim()) { setError('Please enter some text to summarize.'); return; }
+    setLoading(true); setError(''); setSummary('');
+    try {
+      const result = await summarizeText(text);
+      setSummary(result);
+    } catch (e) { setError(e.message); } finally { setLoading(false); }
+  };
+  return (
+    <div>
+      <textarea value={text} onChange={(e) => setText(e.target.value)} placeholder="Paste your long text here..." className="w-full h-48 p-3 border border-slate-300 dark:border-slate-600 rounded-md bg-white dark:bg-slate-900 focus:ring-2 focus:ring-primary focus:outline-none" disabled={loading} />
+      <div className="my-4"> <Button onClick={handleSummarize} disabled={loading || !text.trim()}> {loading ? 'Summarizing...' : 'Summarize Text'} </Button> </div>
+      {loading && <ProgressBar progress={50} />}
+      {error && <p className="text-red-500 mt-4">{error}</p>}
+      {summary && (
+        <div className="mt-4 p-4 bg-slate-100 dark:bg-slate-700 rounded-md">
+          <h3 className="font-bold mb-2">Summary:</h3>
+          <p className="whitespace-pre-wrap">{summary}</p>
+        </div>
+      )}
+    </div>
+  );
+};
+const ImageToTextOCR = () => {
+    const [file, setFile] = useState(null);
+    const [extractedText, setExtractedText] = useState('');
+    const [loading, setLoading] = useState(false);
+    const [error, setError] = useState('');
+    const handleFileChange = (selectedFiles) => {
+        const selectedFile = selectedFiles[0] || null;
+        setFile(selectedFile); setExtractedText(''); setError('');
+    };
+    const handleExtract = async () => {
+        if (!file) { setError('Please upload an image file.'); return; }
+        setLoading(true); setError(''); setExtractedText('');
+        try {
+            const base64Image = await fileToBase64(file);
+            const result = await extractTextFromImage(file.type, base64Image);
+            setExtractedText(result);
+        } catch (e) { setError(e.message); } finally { setLoading(false); }
+    };
+    return (
+        <div>
+            <FileDropzone onFilesChange={handleFileChange} acceptedFormats="image/png, image/jpeg, image/webp" label="Upload an image" />
+            <div className="my-4"> <Button onClick={handleExtract} disabled={loading || !file}> {loading ? 'Extracting Text...' : 'Extract Text'} </Button> </div>
+            {loading && <ProgressBar progress={50} />}
+            {error && <p className="text-red-500 mt-4">{error}</p>}
+            {extractedText && (
+                <div className="mt-4 p-4 bg-slate-100 dark:bg-slate-700 rounded-md">
+                    <h3 className="font-bold mb-2">Extracted Text:</h3>
+                    <p className="whitespace-pre-wrap">{extractedText}</p>
+                </div>
+            )}
+        </div>
+    );
+};
+const PlagiarismChecker = () => {
+    const [text1, setText1] = useState('');
+    const [text2, setText2] = useState('');
+    const [result, setResult] = useState('');
+    const [loading, setLoading] = useState(false);
+    const [error, setError] = useState('');
+    const handleCheck = async () => {
+      if (!text1.trim() || !text2.trim()) { setError('Please enter both texts to compare.'); return; }
+      setLoading(true); setError(''); setResult('');
+      try {
+        const analysis = await checkPlagiarism(text1, text2);
+        setResult(analysis);
+      } catch (e) { setError(e.message); } finally { setLoading(false); }
+    };
+    return (
+      <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
+        <div> <label className="block font-medium mb-1">Original Text</label> <textarea value={text1} onChange={(e) => setText1(e.target.value)} placeholder="Paste the original text here..." className="w-full h-48 p-3 border border-slate-300 dark:border-slate-600 rounded-md bg-white dark:bg-slate-900 focus:ring-2 focus:ring-primary focus:outline-none" disabled={loading} /> </div>
+        <div> <label className="block font-medium mb-1">Text to Compare</label> <textarea value={text2} onChange={(e) => setText2(e.target.value)} placeholder="Paste the text to check here..." className="w-full h-48 p-3 border border-slate-300 dark:border-slate-600 rounded-md bg-white dark:bg-slate-900 focus:ring-2 focus:ring-primary focus:outline-none" disabled={loading} /> </div>
+        <div className="md:col-span-2"> <Button onClick={handleCheck} disabled={loading || !text1.trim() || !text2.trim()}> {loading ? 'Analyzing...' : 'Check for Plagiarism'} </Button> </div>
+        {loading && <div className="md:col-span-2"><ProgressBar progress={50} /></div>}
+        {error && <p className="md:col-span-2 text-red-500 mt-4">{error}</p>}
+        {result && (
+          <div className="md:col-span-2 mt-4 p-4 bg-slate-100 dark:bg-slate-700 rounded-md">
+            <h3 className="font-bold mb-2">Analysis Result:</h3>
+            <div className="prose prose-sm dark:prose-invert" dangerouslySetInnerHTML={{ __html: result.replace(/\n/g, '<br />') }} />
+          </div>
+        )}
+      </div>
+    );
+};
+const WordCounter = () => {
+    const [text, setText] = useState('');
+    const [stats, setStats] = useState({ words: 0, characters: 0, sentences: 0, paragraphs: 0 });
+    useEffect(() => {
+        const words = text.match(/\b\w+\b/g)?.length || 0;
+        const characters = text.length;
+        const sentences = text.match(/[^.!?]+[.!?]+/g)?.length || 0;
+        const paragraphs = text.split(/\n+/).filter(p => p.trim().length > 0).length || 0;
+        setStats({ words, characters, sentences, paragraphs });
+    }, [text]);
+    return (
+        <div>
+            <textarea value={text} onChange={(e) => setText(e.target.value)} placeholder="Start typing or paste your text here..." className="w-full h-60 p-3 border border-slate-300 dark:border-slate-600 rounded-md bg-white dark:bg-slate-900 focus:ring-2 focus:ring-primary focus:outline-none" />
+            <div className="grid grid-cols-2 md:grid-cols-4 gap-4 mt-4 text-center">
+                <div className="p-4 bg-slate-100 dark:bg-slate-700 rounded-md"> <p className="text-2xl font-bold">{stats.words}</p> <p className="text-sm text-slate-500 dark:text-slate-400">Words</p> </div>
+                <div className="p-4 bg-slate-100 dark:bg-slate-700 rounded-md"> <p className="text-2xl font-bold">{stats.characters}</p> <p className="text-sm text-slate-500 dark:text-slate-400">Characters</p> </div>
+                <div className="p-4 bg-slate-100 dark:bg-slate-700 rounded-md"> <p className="text-2xl font-bold">{stats.sentences}</p> <p className="text-sm text-slate-500 dark:text-slate-400">Sentences</p> </div>
+                <div className="p-4 bg-slate-100 dark:bg-slate-700 rounded-md"> <p className="text-2xl font-bold">{stats.paragraphs}</p> <p className="text-sm text-slate-500 dark:text-slate-400">Paragraphs</p> </div>
+            </div>
+        </div>
+    );
+};
+const TextToSpeech = () => {
+    const [text, setText] = useState('Hello! I am an AI voice from Google. What would you like me to say?');
+    const [loading, setLoading] = useState(false);
+    const [error, setError] = useState('');
+    const audioContextRef = useRef(null);
+    useEffect(() => {
+        const initAudioContext = () => {
+            if (!audioContextRef.current) {
+                audioContextRef.current = new (window.AudioContext || window.webkitAudioContext)({ sampleRate: 24000 });
+            }
+        };
+        document.addEventListener('click', initAudioContext, { once: true });
+        return () => document.removeEventListener('click', initAudioContext);
+    }, []);
+    const handleSpeak = async () => {
+        if (!text.trim()) { setError('Please enter some text.'); return; }
+        if (!audioContextRef.current) { setError('AudioContext not available. Please interact with the page first.'); return; }
+        setLoading(true); setError('');
+        try {
+            const base64Audio = await generateSpeech(text);
+            const audioData = decodeBase64(base64Audio);
+            const audioBuffer = await decodeAudioData(audioData, audioContextRef.current, 24000, 1);
+            const source = audioContextRef.current.createBufferSource();
+            source.buffer = audioBuffer;
+            source.connect(audioContextRef.current.destination);
+            source.start();
+        } catch(e) { setError(e.message); } finally { setLoading(false); }
+    };
+    return (
+        <div>
+            <textarea value={text} onChange={(e) => setText(e.target.value)} placeholder="Enter text to speak..." className="w-full h-40 p-3 border border-slate-300 dark:border-slate-600 rounded-md bg-white dark:bg-slate-900 focus:ring-2 focus:ring-primary focus:outline-none" disabled={loading} />
+            <div className="my-4"> <Button onClick={handleSpeak} disabled={loading || !text.trim()}> {loading ? 'Generating...' : 'Speak Text'} </Button> </div>
+            {loading && <ProgressBar progress={50} />}
+            {error && <p className="text-red-500 mt-4">{error}</p>}
+        </div>
+    );
+};
+const SpeechToText = () => {
+    const [isListening, setIsListening] = useState(false);
+    const [transcript, setTranscript] = useState('');
+    const [error, setError] = useState('');
+    const recognitionRef = useRef(null);
+    useEffect(() => {
+        const SpeechRecognition = window.SpeechRecognition || window.webkitSpeechRecognition;
+        if (!SpeechRecognition) { setError('Speech recognition is not supported in your browser.'); return; }
+        const recognition = new SpeechRecognition();
+        recognitionRef.current = recognition;
+        recognition.continuous = true; recognition.interimResults = true; recognition.lang = 'en-US';
+        recognition.onresult = (event) => {
+            let interimTranscript = '';
+            let finalTranscript = '';
+            for (let i = event.resultIndex; i < event.results.length; ++i) {
+                if (event.results[i].isFinal) { finalTranscript += event.results[i][0].transcript; } else { interimTranscript += event.results[i][0].transcript; }
+            }
+            setTranscript(prev => prev.slice(0, prev.length - interimTranscript.length) + finalTranscript + interimTranscript);
+        };
+        recognition.onerror = (event) => { setError(`Speech recognition error: ${event.error}`); setIsListening(false); };
+        recognition.onend = () => { setIsListening(false); };
+        return () => { if (recognitionRef.current) { recognitionRef.current.stop(); } };
+    }, []);
+    const toggleListening = () => {
+        if (!recognitionRef.current) return;
+        if (isListening) { recognitionRef.current.stop(); } else { setTranscript(''); recognitionRef.current.start(); }
+        setIsListening(!isListening);
+    };
+    return (
+        <div>
+            <div className="flex justify-center items-center my-4"> <Button onClick={toggleListening} variant={isListening ? 'secondary' : 'primary'} className="p-4 rounded-full h-24 w-24"> {isListening ? 'Stop Listening' : 'Start Listening'} </Button> </div>
+            {error && <p className="text-red-500 mt-4 text-center">{error}</p>}
+            <div className="mt-4 p-4 bg-slate-100 dark:bg-slate-700 rounded-md min-h-[100px]">
+                <h3 className="font-bold mb-2">Transcript:</h3>
+                <p>{transcript || '...'}</p>
+            </div>
+        </div>
+    );
+};
+const PdfMerger = () => {
+    const [files, setFiles] = useState([]);
+    const [loading, setLoading] = useState(false);
+    const [error, setError] = useState('');
+    const handleMerge = async () => {
+        if (files.length < 2) { setError('Please select at least two PDF files to merge.'); return; }
+        setLoading(true); setError('');
+        try {
+            const mergedPdf = await PDFDocument.create();
+            for (const file of files) {
+                const pdfBytes = await file.arrayBuffer();
+                const pdfDoc = await PDFDocument.load(pdfBytes);
+                const copiedPages = await mergedPdf.copyPages(pdfDoc, pdfDoc.getPageIndices());
+                copiedPages.forEach((page) => mergedPdf.addPage(page));
+            }
+            const mergedPdfBytes = await mergedPdf.save();
+            downloadFile(new Blob([mergedPdfBytes], { type: 'application/pdf' }), 'merged.pdf');
+        } catch (e) { setError('Failed to merge PDFs. Please ensure all files are valid PDFs.'); console.error(e); } finally { setLoading(false); }
+    };
+    return (
+        <div>
+            <FileDropzone onFilesChange={setFiles} acceptedFormats=".pdf" label="Upload PDF files" multiple />
+            <div className="my-4"> <Button onClick={handleMerge} disabled={loading || files.length < 2}> {loading ? 'Merging...' : 'Merge PDFs'} </Button> </div>
+            {loading && <ProgressBar progress={50} />}
+            {error && <p className="text-red-500 mt-4">{error}</p>}
+        </div>
+    );
+};
+const PdfSplitter = () => {
+    const [file, setFile] = useState(null);
+    const [pageRange, setPageRange] = useState('');
+    const [loading, setLoading] = useState(false);
+    const [error, setError] = useState('');
+    const handleSplit = async () => {
+        if (!file || !pageRange) { setError('Please select a file and enter a page range.'); return; }
+        setLoading(true); setError('');
+        try {
+            const pageNumbers = new Set();
+            pageRange.split(',').forEach(part => {
+                if (part.includes('-')) {
+                    const [start, end] = part.split('-').map(Number);
+                    for (let i = start; i <= end; i++) pageNumbers.add(i - 1);
+                } else { pageNumbers.add(Number(part) - 1); }
+            });
+            const pdfBytes = await file.arrayBuffer();
+            const pdfDoc = await PDFDocument.load(pdfBytes);
+            const indices = Array.from(pageNumbers).filter(n => n >= 0 && n < pdfDoc.getPageCount());
+            if(indices.length === 0){ throw new Error("Page range is invalid or out of bounds."); }
+            const splitPdf = await PDFDocument.create();
+            const copiedPages = await splitPdf.copyPages(pdfDoc, indices);
+            copiedPages.forEach(page => splitPdf.addPage(page));
+            const splitPdfBytes = await splitPdf.save();
+            downloadFile(new Blob([splitPdfBytes], { type: 'application/pdf' }), 'split.pdf');
+        } catch (e) { setError(`Failed to split PDF. ${e.message}`); console.error(e); } finally { setLoading(false); }
+    };
+    return (
+        <div>
+            <FileDropzone onFilesChange={(files) => setFile(files[0] || null)} acceptedFormats=".pdf" label="Upload a PDF file" />
+            <div className="my-4">
+                <label htmlFor="page-range" className="block font-medium mb-1">Page Ranges</label>
+                <input id="page-range" type="text" value={pageRange} onChange={(e) => setPageRange(e.target.value)} placeholder="e.g., 1-3, 5, 8-10" className="w-full p-2 border border-slate-300 dark:border-slate-600 rounded-md bg-white dark:bg-slate-900" />
+            </div>
+            <Button onClick={handleSplit} disabled={loading || !file || !pageRange}> {loading ? 'Splitting...' : 'Split PDF'} </Button>
+            {loading && <ProgressBar progress={50} />}
+            {error && <p className="text-red-500 mt-4">{error}</p>}
+        </div>
+    );
+};
+const ImageResizer = () => {
+    const [file, setFile] = useState(null);
+    const [width, setWidth] = useState(0);
+    const [height, setHeight] = useState(0);
+    const [quality, setQuality] = useState(0.8);
+    const [maintainAspectRatio, setMaintainAspectRatio] = useState(true);
+    const originalDimensionsRef = useRef({ width: 0, height: 0 });
+    const handleFileChange = (files) => {
+        const f = files[0];
+        if (f) {
+            setFile(f);
+            const reader = new FileReader();
+            reader.onload = (e) => {
+                const img = new Image();
+                img.onload = () => { originalDimensionsRef.current = { width: img.width, height: img.height }; setWidth(img.width); setHeight(img.height); };
+                img.src = e.target?.result;
+            };
+            reader.readAsDataURL(f);
+        }
+    };
+    const handleWidthChange = (e) => {
+        const newWidth = Number(e.target.value);
+        setWidth(newWidth);
+        if (maintainAspectRatio && originalDimensionsRef.current.width > 0) {
+            const ratio = originalDimensionsRef.current.height / originalDimensionsRef.current.width;
+            setHeight(Math.round(newWidth * ratio));
+        }
+    };
+    const handleHeightChange = (e) => {
+        const newHeight = Number(e.target.value);
+        setHeight(newHeight);
+        if (maintainAspectRatio && originalDimensionsRef.current.height > 0) {
+            const ratio = originalDimensionsRef.current.width / originalDimensionsRef.current.height;
+            setWidth(Math.round(newHeight * ratio));
+        }
+    };
+    const handleResize = () => {
+        if (!file) return;
+        const img = new Image();
+        img.src = URL.createObjectURL(file);
+        img.onload = () => {
+            const canvas = document.createElement('canvas');
+            canvas.width = width; canvas.height = height;
+            const ctx = canvas.getContext('2d');
+            ctx?.drawImage(img, 0, 0, width, height);
+            canvas.toBlob((blob) => { if(blob) downloadFile(blob, 'resized-image.jpg'); }, 'image/jpeg', quality);
+        };
+    };
+    return (
+        <div>
+            <FileDropzone onFilesChange={handleFileChange} acceptedFormats="image/*" label="Upload an image" />
+            {file && (
+                <div className="mt-4 grid grid-cols-1 md:grid-cols-2 gap-4">
+                    <div> <label className="font-medium">Width</label> <input type="number" value={width} onChange={handleWidthChange} className="w-full p-2 border rounded-md bg-white dark:bg-slate-900 border-slate-300 dark:border-slate-600" /> </div>
+                    <div> <label className="font-medium">Height</label> <input type="number" value={height} onChange={handleHeightChange} className="w-full p-2 border rounded-md bg-white dark:bg-slate-900 border-slate-300 dark:border-slate-600" /> </div>
+                    <div className="md:col-span-2 flex items-center gap-2"> <input type="checkbox" id="aspect-ratio" checked={maintainAspectRatio} onChange={(e) => setMaintainAspectRatio(e.target.checked)} /> <label htmlFor="aspect-ratio">Maintain Aspect Ratio</label> </div>
+                    <div className="md:col-span-2"> <label className="font-medium">Quality ({Math.round(quality * 100)}%)</label> <input type="range" min="0.1" max="1" step="0.1" value={quality} onChange={(e) => setQuality(Number(e.target.value))} className="w-full" /> </div>
+                </div>
+            )}
+            <div className="my-4"> <Button onClick={handleResize} disabled={!file || width === 0 || height === 0}> Resize & Download </Button> </div>
+        </div>
+    );
+};
+const QrGeneratorScanner = () => {
+    const [mode, setMode] = useState('generate');
+    const [text, setText] = useState('');
+    const [qrCodeUrl, setQrCodeUrl] = useState('');
+    const [isScanning, setIsScanning] = useState(false);
+    const [scannedData, setScannedData] = useState('');
+    const videoRef = useRef(null);
+    const canvasRef = useRef(null);
+    const streamRef = useRef(null);
+    const animationFrameIdRef = useRef(null);
+    const generateQR = async () => {
+        if (!text) return;
+        try { const url = await QRCode.toDataURL(text, { width: 300 }); setQrCodeUrl(url); } catch (err) { console.error(err); }
+    };
+    const startScan = async () => {
+        try {
+            const stream = await navigator.mediaDevices.getUserMedia({ video: { facingMode: 'environment' } });
+            streamRef.current = stream;
+            if (videoRef.current) videoRef.current.srcObject = stream;
+            setIsScanning(true); setScannedData('');
+            animationFrameIdRef.current = requestAnimationFrame(tick);
+        } catch (err) { console.error("Camera access denied:", err); }
+    };
+    const stopScan = () => {
+        if (streamRef.current) { streamRef.current.getTracks().forEach(track => track.stop()); }
+        if (animationFrameIdRef.current) { cancelAnimationFrame(animationFrameIdRef.current); }
+        setIsScanning(false);
+    };
+    const tick = () => {
+        if (videoRef.current?.readyState === videoRef.current?.HAVE_ENOUGH_DATA) {
+            const canvas = canvasRef.current; const video = videoRef.current;
+            if(canvas && video) {
+                canvas.height = video.videoHeight; canvas.width = video.videoWidth;
+                const ctx = canvas.getContext('2d');
+                ctx?.drawImage(video, 0, 0, canvas.width, canvas.height);
+                const imageData = ctx?.getImageData(0, 0, canvas.width, canvas.height);
+                if (imageData) {
+                    const code = jsQR(imageData.data, imageData.width, imageData.height);
+                    if (code) { setScannedData(code.data); stopScan(); }
+                }
+            }
+        }
+        if (isScanning) { animationFrameIdRef.current = requestAnimationFrame(tick); }
+    };
+    useEffect(() => { return () => stopScan(); }, []);
+    return (
+        <div>
+            <div className="flex border-b border-slate-200 dark:border-slate-700 mb-4">
+                <button onClick={() => setMode('generate')} className={`px-4 py-2 ${mode === 'generate' ? 'border-b-2 border-primary text-primary' : 'text-slate-500'}`}>Generate</button>
+                <button onClick={() => setMode('scan')} className={`px-4 py-2 ${mode === 'scan' ? 'border-b-2 border-primary text-primary' : 'text-slate-500'}`}>Scan</button>
+            </div>
+            {mode === 'generate' && (
+                <div>
+                    <textarea value={text} onChange={(e) => setText(e.target.value)} placeholder="Enter text or URL for QR code" className="w-full p-2 border rounded-md bg-white dark:bg-slate-900 border-slate-300 dark:border-slate-600" />
+                    <Button onClick={generateQR} disabled={!text} className="my-4">Generate QR Code</Button>
+                    {qrCodeUrl && <img src={qrCodeUrl} alt="Generated QR Code" className="mx-auto" />}
+                </div>
+            )}
+            {mode === 'scan' && (
+                <div className="text-center">
+                    <Button onClick={isScanning ? stopScan : startScan}>{isScanning ? 'Stop Scanning' : 'Start Camera Scan'}</Button>
+                    {isScanning && <video ref={videoRef} autoPlay playsInline className="w-full max-w-md mx-auto mt-4 rounded-md" />}
+                    <canvas ref={canvasRef} className="hidden" />
+                    {scannedData && (
+                        <div className="mt-4 p-4 bg-slate-100 dark:bg-slate-700 rounded-md">
+                            <h3 className="font-bold mb-2">Scanned Data:</h3>
+                            <p className="break-all">{scannedData}</p>
+                        </div>
+                    )}
+                </div>
+            )}
+        </div>
+    );
+};
+const WordToPdf = () => {
+    const [file, setFile] = useState(null);
+    const [loading, setLoading] = useState(false);
+    const [error, setError] = useState('');
+    const handleConvert = async () => {
+        if (!file) { setError('Please select a .docx file to convert.'); return; }
+        setLoading(true); setError('');
+        try {
+            const arrayBuffer = await file.arrayBuffer();
+            const { value: textContent } = await mammoth.extractRawText({ arrayBuffer });
+            const pdfDoc = await PDFDocument.create();
+            const font = await pdfDoc.embedFont(StandardFonts.Helvetica);
+            const fontSize = 11; const pageMargin = 50;
+            let page = pdfDoc.addPage();
+            const { width, height } = page.getSize();
+            const usableWidth = width - 2 * pageMargin;
+            let y = height - pageMargin;
+            const paragraphs = textContent.split('\n');
+            for (const paragraph of paragraphs) {
+                if (y < pageMargin) { page = pdfDoc.addPage(); y = height - pageMargin; }
+                if (paragraph.trim() === '') { y -= fontSize * 1.2; continue; }
+                const words = paragraph.split(' ');
+                let currentLine = '';
+                for (const word of words) {
+                    const potentialLine = currentLine === '' ? word : `${currentLine} ${word}`;
+                    if (font.widthOfTextAtSize(potentialLine, fontSize) < usableWidth) { currentLine = potentialLine; } else {
+                        page.drawText(currentLine, { x: pageMargin, y, size: fontSize, font }); y -= fontSize * 1.2;
+                        if (y < pageMargin) { page = pdfDoc.addPage(); y = height - pageMargin; }
+                        currentLine = word;
+                    }
+                }
+                page.drawText(currentLine, { x: pageMargin, y, size: fontSize, font }); y -= fontSize * 1.2;
+            }
+            const pdfBytes = await pdfDoc.save();
+            const outputFilename = file.name.replace(/\.docx$/, '.pdf');
+            downloadFile(new Blob([pdfBytes], { type: 'application/pdf' }), outputFilename);
+        } catch (e) { setError(`Failed to convert file. Please ensure it is a valid, unencrypted .docx file. The file might be corrupted or contain unsupported features.`); console.error(e); } finally { setLoading(false); }
+    };
+    return (
+        <div>
+            <FileDropzone onFilesChange={(files) => setFile(files[0] || null)} acceptedFormats=".docx,application/vnd.openxmlformats-officedocument.wordprocessingml.document" label="Upload a Word (.docx) file" />
+            <div className="p-4 my-4 bg-blue-50 dark:bg-blue-900/30 border border-blue-200 dark:border-blue-700 rounded-lg text-sm text-blue-700 dark:text-blue-300"> <strong>Note:</strong> This tool converts the text content of your Word document to PDF. Advanced formatting, images, and tables may not be preserved. </div>
+            <div className="my-4"> <Button onClick={handleConvert} disabled={loading || !file}> {loading ? 'Converting...' : 'Convert to PDF'} </Button> </div>
+            {loading && <ProgressBar progress={50} />}
+            {error && <p className="text-red-500 mt-4">{error}</p>}
+        </div>
+    );
+};
+const PdfToWord = () => {
+    const [file, setFile] = useState(null);
+    const [extractedText, setExtractedText] = useState('');
+    const [loading, setLoading] = useState(false);
+    const [error, setError] = useState('');
+    const handleConvert = async () => {
+        if (!file) { setError('Please select a PDF file.'); return; }
+        setLoading(true); setError(''); setExtractedText('');
+        try {
+            const arrayBuffer = await file.arrayBuffer();
+            const pdf = await pdfjsLib.getDocument(arrayBuffer).promise;
+            let fullText = '';
+            for (let i = 1; i <= pdf.numPages; i++) {
+                const page = await pdf.getPage(i);
+                const textContent = await page.getTextContent();
+                const pageText = textContent.items.map((item) => item.str).join(' ');
+                fullText += pageText + '\n\n';
+            }
+            setExtractedText(fullText);
+        } catch (e) { setError(`Failed to extract text from PDF. The file may be corrupt or image-based. Error: ${e.message}`); } finally { setLoading(false); }
+    };
+    const downloadTxtFile = () => {
+        const blob = new Blob([extractedText], { type: 'text/plain;charset=utf-8' });
+        const outputFilename = file?.name.replace(/\.pdf$/, '.txt') || 'converted.txt';
+        downloadFile(blob, outputFilename);
+    };
+    return (
+        <div>
+            <FileDropzone onFilesChange={(files) => setFile(files[0] || null)} acceptedFormats=".pdf" label="Upload a PDF file" />
+            <div className="p-4 my-4 bg-blue-50 dark:bg-blue-900/30 border border-blue-200 dark:border-blue-700 rounded-lg text-sm text-blue-700 dark:text-blue-300"> <strong>Note:</strong> This tool extracts text content from your PDF. Formatting, images, and tables will not be preserved. The output is a plain text file. </div>
+            <div className="my-4"> <Button onClick={handleConvert} disabled={loading || !file}> {loading ? 'Extracting Text...' : 'Convert to Text'} </Button> </div>
+            {loading && <ProgressBar progress={50} />}
+            {error && <p className="text-red-500 mt-4">{error}</p>}
+            {extractedText && (
+                <div className="mt-4">
+                    <textarea readOnly value={extractedText} className="w-full h-48 p-3 border border-slate-300 dark:border-slate-600 rounded-md bg-white dark:bg-slate-900" aria-label="Extracted text" />
+                    <Button onClick={downloadTxtFile} variant="secondary" className="mt-2"> Download as .txt </Button>
+                </div>
+            )}
+        </div>
+    );
+};
+const PdfCompressor = () => {
+    const [file, setFile] = useState(null);
+    const [loading, setLoading] = useState(false);
+    const [error, setError] = useState('');
+    const [result, setResult] = useState(null);
+    const handleCompress = async () => {
+        if (!file) { setError('Please select a PDF file.'); return; }
+        setLoading(true); setError(''); setResult(null);
+        try {
+            const pdfBytes = await file.arrayBuffer();
+            const originalSize = pdfBytes.byteLength;
+            const pdfDoc = await PDFDocument.load(pdfBytes, { ignoreEncryption: true });
+            const compressedBytes = await pdfDoc.save();
+            const newSize = compressedBytes.byteLength;
+            setResult({ originalSize, newSize });
+            const outputFilename = file.name.replace(/\.pdf$/, '-compressed.pdf');
+            downloadFile(new Blob([compressedBytes], { type: 'application/pdf' }), outputFilename);
+        } catch (e) { setError(`Failed to process PDF. It might be corrupted or encrypted. Error: ${e.message}`); } finally { setLoading(false); }
+    };
+    const formatBytes = (bytes) => {
+        if (bytes === 0) return '0 Bytes';
+        const k = 1024; const sizes = ['Bytes', 'KB', 'MB', 'GB'];
+        const i = Math.floor(Math.log(bytes) / Math.log(k));
+        return parseFloat((bytes / Math.pow(k, i)).toFixed(2)) + ' ' + sizes[i];
+    };
+    return (
+        <div>
+            <FileDropzone onFilesChange={(files) => setFile(files[0] || null)} acceptedFormats=".pdf" label="Upload a PDF file to compress" />
+            <div className="p-4 my-4 bg-blue-50 dark:bg-blue-900/30 border border-blue-200 dark:border-blue-700 rounded-lg text-sm text-blue-700 dark:text-blue-300"> <strong>Note:</strong> This tool attempts to optimize the PDF structure. Size reduction is not guaranteed and depends on the original file. For some files, the size may slightly increase. </div>
+            <div className="my-4"> <Button onClick={handleCompress} disabled={loading || !file}> {loading ? 'Compressing...' : 'Compress PDF'} </Button> </div>
+            {loading && <ProgressBar progress={50} />}
+            {error && <p className="text-red-500 mt-4">{error}</p>}
+            {result && (
+                <div className="mt-4 p-4 bg-slate-100 dark:bg-slate-700 rounded-md">
+                    <h3 className="font-bold mb-2">Compression Result:</h3>
+                    <p>Original Size: {formatBytes(result.originalSize)}</p>
+                    <p>New Size: {formatBytes(result.newSize)}</p>
+                    <p className="font-semibold">Reduction: {(((result.originalSize - result.newSize) / result.originalSize) * 100).toFixed(2)}%</p>
+                </div>
+            )}
+        </div>
+    );
+};
+const FileConverter = () => {
+    const [file, setFile] = useState(null);
+    const [loading, setLoading] = useState(false);
+    const [error, setError] = useState('');
+    const handleConvert = async () => {
+        if (!file) { setError('Please select a .txt file.'); return; }
+        if (file.type !== 'text/plain') { setError('Currently, only .txt to .pdf conversion is supported.'); return; }
+        setLoading(true); setError('');
+        try {
+            const textContent = await file.text();
+            const pdfDoc = await PDFDocument.create();
+            const font = await pdfDoc.embedFont(StandardFonts.Helvetica);
+            const fontSize = 11; const pageMargin = 50;
+            let page = pdfDoc.addPage();
+            const { width, height } = page.getSize();
+            const usableWidth = width - 2 * pageMargin;
+            let y = height - pageMargin;
+            const paragraphs = textContent.split('\n');
+            for (const paragraph of paragraphs) {
+                if (y < pageMargin) { page = pdfDoc.addPage(); y = height - pageMargin; }
+                if (paragraph.trim() === '') { y -= fontSize * 1.2; continue; }
+                const words = paragraph.split(' ');
+                let currentLine = '';
+                for (const word of words) {
+                    const potentialLine = currentLine === '' ? word : `${currentLine} ${word}`;
+                    if (font.widthOfTextAtSize(potentialLine, fontSize) < usableWidth) { currentLine = potentialLine; } else {
+                        page.drawText(currentLine, { x: pageMargin, y, size: fontSize, font }); y -= fontSize * 1.2;
+                        if (y < pageMargin) { page = pdfDoc.addPage(); y = height - pageMargin; }
+                        currentLine = word;
+                    }
+                }
+                page.drawText(currentLine, { x: pageMargin, y, size: fontSize, font }); y -= fontSize * 1.2;
+            }
+            const pdfBytes = await pdfDoc.save();
+            const outputFilename = file.name.replace(/\.txt$/, '.pdf');
+            downloadFile(new Blob([pdfBytes], { type: 'application/pdf' }), outputFilename);
+        } catch(e) { setError(`Failed to convert file. ${e.message}`); } finally { setLoading(false); }
+    };
+    return (
+        <div>
+            <FileDropzone onFilesChange={(files) => setFile(files[0] || null)} acceptedFormats=".txt" label="Upload a file to convert (currently .txt to .pdf)" />
+            <div className="p-4 my-4 bg-blue-50 dark:bg-blue-900/30 border border-blue-200 dark:border-blue-700 rounded-lg text-sm text-blue-700 dark:text-blue-300"> <strong>Note:</strong> This is a new tool! We're starting with TXT to PDF conversion and will add more formats soon. </div>
+            <div className="my-4"> <Button onClick={handleConvert} disabled={loading || !file}> {loading ? 'Converting...' : 'Convert File'} </Button> </div>
+            {loading && <ProgressBar progress={50} />}
+            {error && <p className="text-red-500 mt-4">{error}</p>}
+        </div>
+    );
+};
+
+// --- From: App.tsx ---
+const App = () => {
+  const [activeTool, setActiveTool] = useState(null);
+  const [theme, setTheme] = useState(localStorage.getItem('theme') || 'light');
+  useEffect(() => {
+    if (theme === 'dark') {
+      document.documentElement.classList.add('dark');
+      localStorage.setItem('theme', 'dark');
+    } else {
+      document.documentElement.classList.remove('dark');
+      localStorage.setItem('theme', 'light');
+    }
+  }, [theme]);
+  const toggleTheme = () => { setTheme(prevTheme => prevTheme === 'light' ? 'dark' : 'light'); };
+  const selectTool = (toolId) => {
+    const tool = TOOLS.find(t => t.id === toolId);
+    if (tool) setActiveTool(tool);
+  };
+  const goHome = () => { setActiveTool(null); };
+  const renderTool = () => {
+    if (!activeTool) return null;
+    const ToolComponent = {
+      'text-summarizer': TextSummarizer, 'image-to-text': ImageToTextOCR, 'plagiarism-checker': PlagiarismChecker,
+      'text-to-speech': TextToSpeech, 'speech-to-text': SpeechToText, 'word-counter': WordCounter,
+      'pdf-merger': PdfMerger, 'pdf-splitter': PdfSplitter, 'image-resizer': ImageResizer,
+      'qr-generator-scanner': QrGeneratorScanner, 'word-to-pdf': WordToPdf, 'pdf-to-word': PdfToWord,
+      'pdf-compressor': PdfCompressor, 'file-converter': FileConverter,
+    }[activeTool.id];
+    return <ToolComponent />;
+  };
+  return (
+    <div className="min-h-screen flex flex-col font-sans transition-colors duration-300">
+      <Header theme={theme} toggleTheme={toggleTheme} goHome={goHome} />
+      <main className="flex-grow container mx-auto p-4 md:p-8">
+        <AdPlaceholder type="banner" />
+        <div className="flex">
+          <div className="hidden md:block w-1/4 pr-8"> <AdPlaceholder type="sidebar" /> </div>
+          <div className="w-full md:w-3/4">
+            {activeTool ? ( <ToolWrapper tool={activeTool} onBack={goHome}> {renderTool()} </ToolWrapper> ) : ( <Dashboard tools={TOOLS} onSelectTool={selectTool} /> )}
+          </div>
+        </div>
+      </main>
+      <footer className="w-full text-center p-4 text-xs text-slate-500 dark:text-slate-400 border-t border-slate-200 dark:border-slate-700">
+         <AdPlaceholder type="bottom" />
+         <p className="mt-4">&copy; {new Date().getFullYear()} SmartFileTools. All rights reserved. A conceptual UI showcase.</p>
+      </footer>
+    </div>
+  );
+};
+
+// --- From: index.tsx (entry point) ---
+const rootElement = document.getElementById('root');
+if (!rootElement) {
+  throw new Error("Could not find root element to mount to");
+}
+const root = ReactDOM.createRoot(rootElement);
+root.render(
+  <React.StrictMode>
+    <App />
+  </React.StrictMode>
+);
+
+//]]>
+    </script>
+  </body>
+</html>

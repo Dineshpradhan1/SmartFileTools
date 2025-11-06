@@ -1,0 +1,8 @@
+{
+  "name": "SmartFileTools",
+  "description": "A comprehensive suite of online tools for file conversion, text manipulation, and media generation, all in one clean and responsive interface. Includes PDF tools, AI-powered text summarization, OCR, text-to-speech, and more.",
+  "requestFramePermissions": [
+    "microphone",
+    "camera"
+  ]
+}
